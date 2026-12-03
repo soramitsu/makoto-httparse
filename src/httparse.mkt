@@ -1,0 +1,312 @@
+fn lower(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+fn equals(data: &[u8], at: usize, end: usize, s: &[u8]) -> bool {
+    if end - at != s.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < s.len()
+        decreases s.len() - i
+    {
+        if lower(data[at + i]) != s[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+fn digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+fn token(b: u8) -> bool {
+    let c = lower(b);
+    if (c >= 97 && c <= 122) || digit(c) {
+        return true;
+    }
+    let extra = b"!#$%&'*+-.^_`|~";
+    let mut i: usize = 0;
+    while i < extra.len()
+        decreases extra.len() - i
+    {
+        if b == extra[i] {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+fn ows(b: u8) -> bool {
+    b == 32 || b == 9
+}
+fn number(data: &[u8], at: usize, end: usize) -> Option<u64> {
+    if at >= end {
+        return None;
+    }
+    let mut i = at;
+    let mut n: u64 = 0;
+    while i < end
+        decreases end - i
+    {
+        let b = data[i];
+        if !digit(b) {
+            return None;
+        }
+        let d = (b - 48) as u64;
+        if n > (u64::MAX - d) / 10 {
+            return None;
+        }
+        n = n * 10 + d;
+        i += 1;
+    }
+    Some(n)
+}
+pub fn header_end(data: &[u8], start: usize, used: usize) -> Option<usize> {
+    if used > data.len() || start > used || used < 4 {
+        return None;
+    }
+    let mut i = start;
+    while i <= used - 4
+        decreases used - i
+    {
+        if data[i] == 13 && data[i + 1] == 10 && data[i + 2] == 13 && data[i + 3] == 10 {
+            return Some(i + 4);
+        }
+        i += 1;
+    }
+    None
+}
+fn line(data: &[u8], start: usize, end: usize) -> Option<usize> {
+    let mut i = start;
+    while i < end
+        decreases end - i
+    {
+        let b = data[i];
+        if b == 13 {
+            if i + 1 < end && data[i + 1] == 10 {
+                return Some(i);
+            }
+            return None;
+        }
+        if (b < 32 && b != 9) || b == 127 {
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+pub fn response(data: &[u8], used: usize) -> Option<Response> {
+    if used > data.len() || used < 16 {
+        return None;
+    }
+    let end = match header_end(&data, 0, used) {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    let first = match line(&data, 0, end) {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    let version = b"HTTP/1.";
+    let mut i: usize = 0;
+    while i < 7
+        decreases 7 - i
+    {
+        if data[i] != version[i] {
+            return None;
+        }
+        i += 1;
+    }
+    if first < 13 || (data[7] != 48 && data[7] != 49) || data[8] != 32 || data[12] != 32 {
+        return None;
+    }
+    let status = match number(&data, 9, 12) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if status < 100 || status > 599 {
+        return None;
+    }
+    let mut pos = first + 2;
+    let mut n: u64 = 0;
+    let mut has_length = false;
+    let mut chunked = false;
+    let mut cs: usize = 0;
+    let mut ce: usize = 0;
+    let mut fields: usize = 0;
+    while pos < end - 2
+        decreases end - pos
+    {
+        if fields == 128 {
+            return None;
+        }
+        fields += 1;
+        let next = match line(&data, pos, end) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let mut colon = pos;
+        while colon < next && token(data[colon])
+            decreases next - colon
+        {
+            colon += 1;
+        }
+        if colon == pos || colon >= next || data[colon] != 58 {
+            return None;
+        }
+        let mut start = colon + 1;
+        let mut stop = next;
+        while start < stop && ows(data[start])
+            decreases stop - start
+        {
+            start += 1;
+        }
+        while stop > start && ows(data[stop - 1])
+            decreases stop - start
+        {
+            stop -= 1;
+        }
+        let cl = b"content-length";
+        let ct = b"content-type";
+        let te = b"transfer-encoding";
+        let enc = b"content-encoding";
+        let identity = b"identity";
+        if equals(&data, pos, colon, &cl) {
+            if has_length {
+                return None;
+            }
+            n = match number(&data, start, stop) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            has_length = true;
+        } else if equals(&data, pos, colon, &ct) {
+            if cs != 0 || start == stop {
+                return None;
+            }
+            cs = start;
+            ce = stop;
+        } else if equals(&data, pos, colon, &te) {
+            let coding = b"chunked";
+            if chunked || data[7] != 49 || !equals(&data, start, stop, &coding) {
+                return None;
+            }
+            chunked = true;
+        } else if (equals(&data, pos, colon, &enc) && !equals(&data, start, stop, &identity)) {
+            return None;
+        }
+        pos = next + 2;
+    }
+    if has_length == chunked || pos != end - 2 {
+        return None;
+    }
+    Some(Response {
+        status: status as u16,
+        chunked: chunked,
+        header_bytes: end,
+        content_length: n,
+        content_type_start: cs,
+        content_type_end: ce,
+    })
+}
+#[test]
+fn fixed_responses() {
+    let packet = b"HTTP/1.1 200 OK\r\nCoNtEnT-LeNgTh: 2\r\nContent-Type: text/plain\r\n\r\nok";
+    let got = response(&packet, packet.len());
+    let h = match got {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    assert h.status == 200 && h.content_length == 2 && h.header_bytes == packet.len() - 2;
+    let empty = b"HTTP/1.0 404 Unknown\r\nContent-Length: 0\r\n\r\n";
+    let parsed = response(&empty, empty.len());
+    assert parsed != None;
+    let incomplete = response(&packet, 20);
+    assert incomplete == None;
+    let duplicate = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 20\r\n\r\n";
+    let bad = response(&duplicate, duplicate.len());
+    assert bad == None;
+    let smuggled = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let ambiguous = response(&smuggled, smuggled.len());
+    assert ambiguous == None;
+    let overflow = b"HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551616\r\n\r\n";
+    let too_large = response(&overflow, overflow.len());
+    assert too_large == None;
+}
+
+pub fn chunk_size(data: &[u8], used: usize) -> Option<u64> {
+    if used == 0 || used > 16 || used > data.len() {
+        return None;
+    }
+    let mut n: u64 = 0;
+    let mut i: usize = 0;
+    while i < used
+        decreases used - i
+    {
+        let c = lower(data[i]);
+        if digit(c) {
+            n = n * 16 + (c - 48) as u64;
+        } else if c >= 97 && c <= 102 {
+            n = n * 16 + (c - 87) as u64;
+        } else {
+            return None;
+        }
+        i += 1;
+    }
+    Some(n)
+}
+#[test]
+fn chunked_responses() {
+    let header = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let parsed = response(&header, header.len());
+    let h = match parsed {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    assert h.chunked;
+    let digits = b"Ff0";
+    let parsed = chunk_size(&digits, 3);
+    assert parsed == Some(4080);
+    let ext = b"1;";
+    let parsed = chunk_size(&ext, 2);
+    assert parsed == None;
+}
+
+#[test]
+fn incremental_header_and_entity_policy() {
+    let h = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    let incomplete = header_end(&h, 0, h.len() - 1);
+    assert incomplete == None;
+    let at_delimiter = header_end(&h, h.len() - 4, h.len());
+    let expect_end = Some(h.len());
+    assert at_delimiter == expect_end;
+    let past_delimiter = header_end(&h, h.len() - 3, h.len());
+    assert past_delimiter == None;
+    let outside_input = header_end(&h, 0, h.len() + 1);
+    assert outside_input == None;
+    let ambiguous = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let duplicate_framing = response(&ambiguous, ambiguous.len());
+    assert duplicate_framing == None;
+    let encoded = b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 1\r\n\r\n";
+    let compressed = response(&encoded, encoded.len());
+    assert compressed == None;
+    let version10 = b"HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let legacy_chunked = response(&version10, version10.len());
+    assert legacy_chunked == None;
+}

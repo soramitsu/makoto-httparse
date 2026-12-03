@@ -1,0 +1,60 @@
+fn read_input(data: &mut [u8]) -> usize
+    uses io
+{
+    let mut used: usize = 0;
+    while used < data.len()
+        decreases data.len() - used
+    {
+        let next = read_byte();
+        match next {
+            Some(value) => {
+                data[used] = value;
+            },
+            None => {
+                return used;
+            }
+        };
+        used += 1;
+    }
+    used
+}
+
+fn main()
+    uses io
+{
+    let mode = read_byte();
+    let mut data = [0u8; 4096];
+    let used = read_input(&mut data);
+    if mode == Some(67u8) {
+        let size = httparse::chunk_size(&data, used);
+        match size {
+            Some(n) => {
+                print_uint(n);
+            },
+            None => {
+                print_str("none");
+            }
+        };
+    } else {
+        let head = httparse::response(&data, used);
+        match head {
+            Some(h) => {
+                print_uint(h.status as u64);
+                print_str(" ");
+                print_uint(h.header_bytes as u64);
+                print_str(" ");
+                print_bool(h.chunked);
+                print_str(" ");
+                print_uint(h.content_length);
+                print_str(" ");
+                print_uint(h.content_type_start as u64);
+                print_str(" ");
+                print_uint(h.content_type_end as u64);
+            },
+            None => {
+                print_str("none");
+            },
+        };
+    }
+    println();
+}

@@ -1,0 +1,17 @@
+/// Parsed bounds for an HTTP/1 response carrying a fixed-length or chunked entity.
+#[derive(Copy)]
+pub struct Response {
+    pub status: u16,
+    pub header_bytes: usize,
+    pub chunked: bool,
+    pub content_length: u64,
+    pub content_type_start: usize,
+    pub content_type_end: usize,
+}
+/// End of the first complete header section, including its terminating empty line.
+pub fn header_end(data: &[u8], start: usize, used: usize) -> Option<usize>;
+/// Parse a bounded HTTP/1.0 or HTTP/1.1 response, with unambiguous framing.
+pub fn response(data: &[u8], used: usize) -> Option<Response>;
+
+/// Read one unsigned hexadecimal chunk length. The observer accepts unextended chunks.
+pub fn chunk_size(data: &[u8], used: usize) -> Option<u64>;
