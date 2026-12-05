@@ -19,3 +19,5 @@ python3 conformance/compare.py --kamotsu "$(command -v kamotsu)"
 ## License
 
 [Apache License 2.0](LICENSE)
+
+The parser uses the Kamotsu `http` package for status-line digits and HTTP field-name bytes. It admits response statuses 100 through 599.

@@ -8,3 +8,6 @@ makoto = "0.1.0"
 
 [library]
 modules = ["httparse"]
+
+[dependencies]
+http = { path = "../http" }
