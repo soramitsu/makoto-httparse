@@ -1,34 +1,61 @@
-fn lower(b: u8) -> u8 {
+fn lower(b: u8) -> u8
+    ensures result == (if 65 <= b <= 90 { b + 32 } else { b as int })
+{
     if b >= 65 && b <= 90 { b + 32 } else { b }
 }
-fn equals(data: &[u8], at: usize, end: usize, s: &[u8]) -> bool {
+
+fn equals(data: &[u8], at: usize, end: usize, s: &[u8]) -> bool
+    requires at <= end <= data.len()
+    ensures result ==> end - at == s.len()
+    ensures result == eq_value(data, at as int, end as int, s)
+{
     if end - at != s.len() {
         return false;
     }
     let mut i: usize = 0;
     while i < s.len()
+        invariant i <= s.len()
+        invariant eq_tail(data, at as int, s, 0, s.len()) == eq_tail(data, at as int, s, i as int, s.len() - i)
         decreases s.len() - i
     {
         if lower(data[at + i]) != s[i] {
             return false;
         }
+        proof { eq_advance(data, at as int, s, i as int, s.len() - i); }
         i += 1;
     }
     true
 }
-fn digit(b: u8) -> bool {
+
+fn digit(b: u8) -> bool
+    ensures result == (48 <= b <= 57)
+{
     b >= 48 && b <= 57
 }
-fn ows(b: u8) -> bool {
+
+fn ows(b: u8) -> bool
+    ensures result == space_byte(b)
+{
     b == 32 || b == 9
 }
-fn number(data: &[u8], at: usize, end: usize) -> Option<u64> {
+
+fn number(data: &[u8], at: usize, end: usize) -> Option<u64>
+    requires end <= data.len()
+    ensures result != None ==> at < end && 48 <= data[at] <= 57
+    ensures match result {
+        Some(n) => decimal_value(data, at as int, end as int) == n,
+        None => decimal_value(data, at as int, end as int) == -1,
+    }
+{
     if at >= end {
         return None;
     }
     let mut i = at;
     let mut n: u64 = 0;
     while i < end
+        invariant at <= i <= end
+        invariant decimal_tail(data, at as int, end - at, 0) == decimal_tail(data, i as int, end - i, n as int)
+        invariant i == at || 48 <= data[at] <= 57
         decreases end - i
     {
         let b = data[i];
@@ -44,31 +71,60 @@ fn number(data: &[u8], at: usize, end: usize) -> Option<u64> {
     }
     Some(n)
 }
+
 pub fn header_end(data: &[u8], start: usize, used: usize) -> Option<usize> {
     if used > data.len() || start > used || used < 4 {
         return None;
     }
     let mut i = start;
     while i <= used - 4
+        invariant start <= i <= used
+        invariant i + 3 <= used || i == start
+        invariant clear_prefix(data, start as int, i as int)
+        invariant header_tail(data, start as int, used - start) == header_tail(data, i as int, used - i)
         decreases used - i
     {
         if data[i] == 13 && data[i + 1] == 10 && data[i + 2] == 13 && data[i + 3] == 10 {
+            proof {
+                delimiter_hit(data, start as int, used - 3, i as int);
+                header_hit(data, i as int, used - i);
+            }
             return Some(i + 4);
+        }
+        proof {
+            delimiter_step(data, start as int, i as int);
+            header_advance(data, i as int, used - i);
         }
         i += 1;
     }
     None
 }
-fn line(data: &[u8], start: usize, end: usize) -> Option<usize> {
+
+fn line(data: &[u8], start: usize, end: usize) -> Option<usize>
+    requires end <= data.len()
+    ensures start <= end ==> match result {
+        Some(i) => line_tail(data, start as int, end - start) == i,
+        None => line_tail(data, start as int, end - start) == -1,
+    }
+    ensures match result {
+        Some(i) => start <= i && i + 2 <= end,
+        None => true,
+    }
+{
     let mut i = start;
     while i < end
+        invariant start <= i
+        invariant start <= end ==> i <= end
+        invariant start <= end ==> line_tail(data, start as int, end - start) == line_tail(data, i as int, end - i)
         decreases end - i
     {
         let b = data[i];
         if b == 13 {
             if i + 1 < end && data[i + 1] == 10 {
+                proof { line_hit(data, i as int, end - i); }
                 return Some(i);
             }
+            proof { line_bad_cr(data, i as int, end - i); }
             return None;
         }
         if (b < 32 && b != 9) || b == 127 {
@@ -78,31 +134,158 @@ fn line(data: &[u8], start: usize, end: usize) -> Option<usize> {
     }
     None
 }
-pub fn response(data: &[u8], used: usize) -> Option<Response> {
-    if used > data.len() || used < 16 {
-        return None;
+
+fn name_end(data: &[u8], pos: usize, next: usize) -> usize
+    requires pos <= next <= data.len()
+    ensures pos <= result <= next
+    ensures result == field_name_end(data, pos as int, next - pos)
+{
+    let mut colon = pos;
+    while colon < next && http_field::name_byte(data[colon]) != None
+        invariant pos <= colon <= next
+        invariant field_name_end(data, pos as int, next - pos) == field_name_end(data, colon as int, next - colon)
+        decreases next - colon
+    {
+        proof { name_advance(data, colon as int, next - colon); }
+        colon += 1;
     }
-    let end = match header_end(&data, 0, used) {
-        Some(n) => n,
-        None => {
-            return None;
-        }
-    };
-    let first = match line(&data, 0, end) {
-        Some(n) => n,
-        None => {
-            return None;
-        }
-    };
+    colon
+}
+
+fn ltrim(data: &[u8], from: usize, next: usize) -> usize
+    requires from <= next <= data.len()
+    ensures from <= result <= next
+    ensures result == trim_start(data, from as int, next - from)
+{
+    let mut start = from;
+    while start < next && ows(data[start])
+        invariant from <= start <= next
+        invariant trim_start(data, from as int, next - from) == trim_start(data, start as int, next - start)
+        decreases next - start
+    {
+        start += 1;
+    }
+    start
+}
+
+fn rtrim(data: &[u8], start: usize, next: usize) -> usize
+    requires start <= next <= data.len()
+    ensures start <= result <= next
+    ensures result == trim_stop(data, next as int, next - start)
+{
+    let mut stop = next;
+    while stop > start && ows(data[stop - 1])
+        invariant start <= stop <= next
+        invariant trim_stop(data, next as int, next - start) == trim_stop(data, stop as int, stop - start)
+        decreases stop - start
+    {
+        proof { trim_advance(data, stop as int, stop - start); }
+        stop -= 1;
+    }
+    stop
+}
+
+const FIELD_INVALID: u8 = 0;
+const FIELD_LENGTH: u8 = 1;
+const FIELD_TYPE: u8 = 2;
+const FIELD_CHUNKED: u8 = 3;
+const FIELD_OTHER: u8 = 4;
+
+#[derive(Copy)]
+struct Field {
+    kind: u8,
+    start: usize,
+    stop: usize,
+    length: u64,
+}
+
+fn classify(data: &[u8], pos: usize, colon: usize, start: usize, stop: usize) -> Field
+    requires 15 <= pos < colon < start <= stop <= data.len()
+    ensures result.kind <= FIELD_OTHER
+    ensures result.start == start && result.stop == stop
+    ensures result.kind == FIELD_LENGTH ==> pos + 14 == colon && start < stop && 48 <= data[start] <= 57
+    ensures result.kind == FIELD_TYPE ==> start < stop
+    ensures result.kind == FIELD_CHUNKED ==> pos + 17 == colon && start + 7 == stop && data[7] == 49
+    ensures value_code(data, pos as int, colon as int, start as int, stop as int)
+        == (if result.kind == FIELD_INVALID { -1 } else if result.kind == FIELD_LENGTH { result.length as int }
+            else if result.kind == FIELD_TYPE { -3 } else if result.kind == FIELD_CHUNKED { -2 } else { -4 })
+{
+    let cl = b"content-length";
+    let ct = b"content-type";
+    let te = b"transfer-encoding";
+    let enc = b"content-encoding";
+    let identity = b"identity";
+    let bad = Field { kind: FIELD_INVALID, start: start, stop: stop, length: 0 };
+    if equals(&data, pos, colon, &cl) {
+        let n = match number(&data, start, stop) {
+            Some(v) => v,
+            None => { return bad; }
+        };
+        return Field { kind: FIELD_LENGTH, start: start, stop: stop, length: n };
+    }
+    if equals(&data, pos, colon, &ct) {
+        if start == stop { return bad; }
+        return Field { kind: FIELD_TYPE, start: start, stop: stop, length: 0 };
+    }
+    if equals(&data, pos, colon, &te) {
+        let coding = b"chunked";
+        if data[7] != 49 || !equals(&data, start, stop, &coding) { return bad; }
+        return Field { kind: FIELD_CHUNKED, start: start, stop: stop, length: 0 };
+    }
+    if equals(&data, pos, colon, &enc) && !equals(&data, start, stop, &identity) {
+        return bad;
+    }
+    Field { kind: FIELD_OTHER, start: start, stop: stop, length: 0 }
+}
+
+fn field(data: &[u8], pos: usize, next: usize) -> Field
+    requires 15 <= pos <= next <= data.len()
+    ensures result.kind <= FIELD_OTHER
+    ensures result.kind == FIELD_LENGTH ==> pos + 15 <= result.start < next && 48 <= data[result.start] <= 57
+    ensures result.kind == FIELD_TYPE ==> pos < result.start < result.stop <= next
+    ensures result.kind == FIELD_CHUNKED ==> pos + 25 <= next && data[7] == 49
+    ensures header_code(data, pos as int, next as int)
+        == (if result.kind == FIELD_INVALID { -1 } else if result.kind == FIELD_LENGTH { result.length as int }
+            else if result.kind == FIELD_TYPE { -3 } else if result.kind == FIELD_CHUNKED { -2 } else { -4 })
+{
+    let colon = name_end(&data, pos, next);
+    if colon == pos || colon >= next || data[colon] != 58 {
+        return Field { kind: FIELD_INVALID, start: 0, stop: 0, length: 0 };
+    }
+    let start = ltrim(&data, colon + 1, next);
+    let stop = rtrim(&data, start, next);
+    classify(&data, pos, colon, start, stop)
+}
+
+fn version_ok(data: &[u8]) -> bool
+    requires data.len() >= 7
+    ensures result == version_tail(data, 0, 7)
+{
     let version = b"HTTP/1.";
     let mut i: usize = 0;
     while i < 7
+        invariant i <= 7
+        invariant version_tail(data, 0, 7) == version_tail(data, i as int, 7 - i)
         decreases 7 - i
     {
         if data[i] != version[i] {
-            return None;
+            return false;
         }
         i += 1;
+    }
+    true
+}
+
+fn status_line(data: &[u8], first: usize) -> Option<u16>
+    requires data.len() >= 16
+    ensures (result != None) == status_ok(data, first as int)
+    ensures match result {
+        Some(status) => first >= 13 && 100 <= status <= 599 && status == status_value(data),
+        None => true,
+    }
+{
+    if !version_ok(&data) {
+        return None;
     }
     if first < 13 || (data[7] != 48 && data[7] != 49) || data[8] != 32 || data[12] != 32 {
         return None;
@@ -116,6 +299,53 @@ pub fn response(data: &[u8], used: usize) -> Option<Response> {
     if status > 599 {
         return None;
     }
+    Some(status)
+}
+
+pub fn response(data: &[u8], used: usize) -> Option<Response> {
+    if used > data.len() || used < 16 {
+        return None;
+    }
+    let end = match header_end(&data, 0, used) {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    proof {
+        if end < used {
+            delimiter_hit(data, 0, used - 4, end - 4);
+        }
+    }
+    let first = match line(&data, 0, end) {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    let status = match status_line(&data, first) {
+        Some(v) => v,
+        None => { return None; }
+    };
+    parse_fields(&data, first, end, status)
+}
+
+fn parse_fields(data: &[u8], first: usize, end: usize, status: u16) -> Option<Response>
+    requires 13 <= first && first + 2 <= end <= data.len()
+    ensures match result {
+        Some(h) => h.header_bytes == end && h.status == status && 35 <= end
+            && (h.chunked ==> end >= 44 && data[7] == 49 && h.content_length == 0)
+            && (!h.chunked ==> framing_digit(data, 30, end as int))
+            && ((h.content_type_start == 0 && h.content_type_end == 0)
+                || (0 < h.content_type_start < h.content_type_end && h.content_type_end <= end - 2)),
+        None => true,
+    }
+    ensures match result {
+        Some(h) => field_tail(data, end as int, first + 2, 128, 0, false, false, false)
+            == (if h.chunked { -2 } else { h.content_length as int }),
+        None => field_tail(data, end as int, first + 2, 128, 0, false, false, false) == -1,
+    }
+{
     let mut pos = first + 2;
     let mut n: u64 = 0;
     let mut has_length = false;
@@ -124,70 +354,79 @@ pub fn response(data: &[u8], used: usize) -> Option<Response> {
     let mut ce: usize = 0;
     let mut fields: usize = 0;
     while pos < end - 2
+        invariant 15 <= pos <= end
+        // Shortest framing fields include the colon, value and CRLF.
+        // Content-Length:0 needs 18 bytes, Transfer-Encoding:chunked needs 27.
+        invariant has_length ==> pos >= 15 + 18
+        invariant chunked ==> pos >= 15 + 27 && data[7] == 49
+        invariant fields <= 128
+        invariant field_tail(data, end as int, first + 2, 128, 0, false, false, false)
+            == field_tail(data, end as int, pos as int, 128 - fields, n as int, has_length, chunked, cs != 0)
+        invariant cs == 0 ==> ce == 0
+        invariant cs != 0 ==> cs < ce
+        invariant ce <= pos
+        invariant !has_length ==> n == 0
+        invariant has_length ==> end >= 30 && framing_digit(data, 30, end as int)
         decreases end - pos
     {
         if fields == 128 {
             return None;
         }
-        fields += 1;
         let next = match line(&data, pos, end) {
             Some(v) => v,
             None => {
                 return None;
             }
         };
-        let mut colon = pos;
-        while colon < next && http_field::name_byte(data[colon]) != None
-            decreases next - colon
-        {
-            colon += 1;
-        }
-        if colon == pos || colon >= next || data[colon] != 58 {
-            return None;
-        }
-        let mut start = colon + 1;
-        let mut stop = next;
-        while start < stop && ows(data[start])
-            decreases stop - start
-        {
-            start += 1;
-        }
-        while stop > start && ows(data[stop - 1])
-            decreases stop - start
-        {
-            stop -= 1;
-        }
-        let cl = b"content-length";
-        let ct = b"content-type";
-        let te = b"transfer-encoding";
-        let enc = b"content-encoding";
-        let identity = b"identity";
-        if equals(&data, pos, colon, &cl) {
+        let f = field(&data, pos, next);
+        if f.kind == FIELD_INVALID { return None; }
+        if f.kind == FIELD_LENGTH {
             if has_length {
-                return None;
-            }
-            n = match number(&data, start, stop) {
-                Some(v) => v,
-                None => {
-                    return None;
+                proof {
+                    step_duplicate_length(
+                        data, end as int, pos as int, 128 - fields, n as int,
+                        has_length, chunked, cs != 0, next as int, f.length as int,
+                    );
                 }
-            };
-            has_length = true;
-        } else if equals(&data, pos, colon, &ct) {
-            if cs != 0 || start == stop {
                 return None;
             }
-            cs = start;
-            ce = stop;
-        } else if equals(&data, pos, colon, &te) {
-            let coding = b"chunked";
-            if chunked || data[7] != 49 || !equals(&data, start, stop, &coding) {
-                return None;
+            proof {
+                step_length(
+                    data, end as int, pos as int, 128 - fields, n as int,
+                    has_length, chunked, cs != 0, next as int, f.length as int,
+                );
+            }
+            n = f.length;
+            proof { length_digit(data, f.start as int, 30, end as int); }
+            has_length = true;
+        } else if f.kind == FIELD_TYPE {
+            if cs != 0 { return None; }
+            proof {
+                step_content_type(
+                    data, end as int, pos as int, 128 - fields, n as int,
+                    has_length, chunked, cs != 0, next as int,
+                );
+            }
+            cs = f.start;
+            ce = f.stop;
+        } else if f.kind == FIELD_CHUNKED {
+            if chunked { return None; }
+            proof {
+                step_chunked(
+                    data, end as int, pos as int, 128 - fields, n as int,
+                    has_length, chunked, cs != 0, next as int,
+                );
             }
             chunked = true;
-        } else if (equals(&data, pos, colon, &enc) && !equals(&data, start, stop, &identity)) {
-            return None;
+        } else {
+            proof {
+                step_ordinary(
+                    data, end as int, pos as int, 128 - fields, n as int,
+                    has_length, chunked, cs != 0, next as int,
+                );
+            }
         }
+        fields += 1;
         pos = next + 2;
     }
     if has_length == chunked || pos != end - 2 {
@@ -230,6 +469,18 @@ fn fixed_responses() {
     assert too_large == None;
 }
 
+fn hex_digit(b: u8) -> Option<u64>
+    ensures match result {
+        Some(n) => n == hex_value(b) && n <= 15,
+        None => hex_value(b) == -1,
+    }
+{
+    let c = lower(b);
+    if digit(c) { Some((c - 48) as u64) }
+    else if c >= 97 && c <= 102 { Some((c - 87) as u64) }
+    else { None }
+}
+
 pub fn chunk_size(data: &[u8], used: usize) -> Option<u64> {
     if used == 0 || used > 16 || used > data.len() {
         return None;
@@ -237,16 +488,32 @@ pub fn chunk_size(data: &[u8], used: usize) -> Option<u64> {
     let mut n: u64 = 0;
     let mut i: usize = 0;
     while i < used
+        invariant i <= used
+        invariant hex_tail(data, 0, used as int, 0) == hex_tail(data, i as int, used - i, n as int)
+        // After i digits the accumulator fits in 4 * i bits.
+        invariant i <= 0 ==> n <= 0
+        invariant i <= 1 ==> n <= 15
+        invariant i <= 2 ==> n <= 255
+        invariant i <= 3 ==> n <= 4095
+        invariant i <= 4 ==> n <= 65535
+        invariant i <= 5 ==> n <= 1048575
+        invariant i <= 6 ==> n <= 16777215
+        invariant i <= 7 ==> n <= 268435455
+        invariant i <= 8 ==> n <= 4294967295
+        invariant i <= 9 ==> n <= 68719476735
+        invariant i <= 10 ==> n <= 1099511627775
+        invariant i <= 11 ==> n <= 17592186044415
+        invariant i <= 12 ==> n <= 281474976710655
+        invariant i <= 13 ==> n <= 4503599627370495
+        invariant i <= 14 ==> n <= 72057594037927935
+        invariant i <= 15 ==> n <= 1152921504606846975
         decreases used - i
     {
-        let c = lower(data[i]);
-        if digit(c) {
-            n = n * 16 + (c - 48) as u64;
-        } else if c >= 97 && c <= 102 {
-            n = n * 16 + (c - 87) as u64;
-        } else {
-            return None;
-        }
+        let d = match hex_digit(data[i]) {
+            Some(v) => v,
+            None => { return None; }
+        };
+        n = n * 16 + d;
         i += 1;
     }
     Some(n)

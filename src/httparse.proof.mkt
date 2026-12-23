@@ -1,0 +1,135 @@
+lemma delimiter_step(data: Seq<u8>, start: int, at: int)
+    requires 0 <= start <= at && at + 4 <= data.len()
+    requires clear_prefix(data, start, at)
+    requires !separator(data, at)
+    ensures clear_prefix(data, start, at + 1)
+{
+    assert forall |j in start..at + 1| !separator(data, j) by {
+        if j < at {
+            assert !separator(data, j);
+        } else {
+            assert j == at;
+        }
+    };
+}
+
+lemma delimiter_hit(data: Seq<u8>, start: int, stop: int, at: int)
+    requires 0 <= start <= at < stop && stop + 3 <= data.len()
+    requires separator(data, at)
+    ensures !clear_prefix(data, start, stop)
+{
+    if clear_prefix(data, start, stop) {
+        assert !separator(data, at);
+    }
+}
+
+lemma length_digit(data: Seq<u8>, at: int, start: int, stop: int)
+    requires 0 <= start <= at < stop <= data.len()
+    requires 48 <= data[at] <= 57
+    ensures framing_digit(data, start, stop)
+{
+    if forall |i in start..stop| !(48 <= data[i] <= 57) {
+        assert !(48 <= data[at] <= 57);
+    }
+}
+
+lemma header_advance(data: Seq<u8>, at: int, left: int)
+    requires 0 <= at && 4 <= left && at + left <= data.len()
+    requires !separator(data, at)
+    ensures header_tail(data, at, left) == header_tail(data, at + 1, left - 1)
+{}
+
+lemma header_hit(data: Seq<u8>, at: int, left: int)
+    requires 0 <= at && 4 <= left && at + left <= data.len()
+    requires separator(data, at)
+    ensures header_tail(data, at, left) == at + 4
+{}
+
+lemma eq_advance(data: Seq<u8>, start: int, s: Seq<u8>, i: int, left: int)
+    requires 0 <= start && 0 <= i && 0 < left && start + i + left <= data.len() && i + left <= s.len()
+    requires (if 65 <= data[start + i] <= 90 { data[start + i] + 32 } else { data[start + i] as int }) == s[i]
+    ensures eq_tail(data, start, s, i, left) == eq_tail(data, start, s, i + 1, left - 1)
+{}
+
+lemma line_hit(data: Seq<u8>, at: int, left: int)
+    requires 0 <= at && 2 <= left && at + left <= data.len()
+    requires data[at] == 13 && data[at + 1] == 10
+    ensures line_tail(data, at, left) == at
+{}
+
+lemma line_bad_cr(data: Seq<u8>, at: int, left: int)
+    requires 0 <= at && 0 < left && at + left <= data.len()
+    requires data[at] == 13 && (left == 1 || data[at + 1] != 10)
+    ensures line_tail(data, at, left) == -1
+{}
+
+lemma name_advance(data: Seq<u8>, at: int, left: int)
+    requires 0 <= at && 0 < left && at + left <= data.len()
+    requires token_byte(data[at])
+    ensures field_name_end(data, at, left) == field_name_end(data, at + 1, left - 1)
+{}
+
+lemma trim_advance(data: Seq<u8>, at: int, left: int)
+    requires 0 < left <= at <= data.len()
+    requires space_byte(data[at - 1])
+    ensures trim_stop(data, at, left) == trim_stop(data, at - 1, left - 1)
+{}
+
+lemma step_length(
+    data: Seq<u8>, end: int, pos: int, left: int, n: int,
+    has_length: bool, chunked: bool, has_type: bool, next: int, length: int,
+)
+    requires 0 <= pos < end - 2 && end <= data.len() && left > 0
+    requires next == line_tail(data, pos, end - pos) && next >= 0
+    requires header_code(data, pos, next) == length && length >= 0
+    requires !has_length
+    ensures field_tail(data, end, pos, left, n, has_length, chunked, has_type)
+        == field_tail(data, end, next + 2, left - 1, length, true, chunked, has_type)
+{}
+
+lemma step_duplicate_length(
+    data: Seq<u8>, end: int, pos: int, left: int, n: int,
+    has_length: bool, chunked: bool, has_type: bool, next: int, length: int,
+)
+    requires 0 <= pos < end - 2 && end <= data.len() && left > 0
+    requires next == line_tail(data, pos, end - pos) && next >= 0
+    requires header_code(data, pos, next) == length && length >= 0
+    requires has_length
+    ensures field_tail(data, end, pos, left, n, has_length, chunked, has_type)
+        == -1
+{}
+
+lemma step_content_type(
+    data: Seq<u8>, end: int, pos: int, left: int, n: int,
+    has_length: bool, chunked: bool, has_type: bool, next: int,
+)
+    requires 0 <= pos < end - 2 && end <= data.len() && left > 0
+    requires next == line_tail(data, pos, end - pos) && next >= 0
+    requires header_code(data, pos, next) == -3
+    requires !has_type
+    ensures field_tail(data, end, pos, left, n, has_length, chunked, has_type)
+        == field_tail(data, end, next + 2, left - 1, n, has_length, chunked, true)
+{}
+
+lemma step_chunked(
+    data: Seq<u8>, end: int, pos: int, left: int, n: int,
+    has_length: bool, chunked: bool, has_type: bool, next: int,
+)
+    requires 0 <= pos < end - 2 && end <= data.len() && left > 0
+    requires next == line_tail(data, pos, end - pos) && next >= 0
+    requires header_code(data, pos, next) == -2
+    requires !chunked
+    ensures field_tail(data, end, pos, left, n, has_length, chunked, has_type)
+        == field_tail(data, end, next + 2, left - 1, n, has_length, true, has_type)
+{}
+
+lemma step_ordinary(
+    data: Seq<u8>, end: int, pos: int, left: int, n: int,
+    has_length: bool, chunked: bool, has_type: bool, next: int,
+)
+    requires 0 <= pos < end - 2 && end <= data.len() && left > 0
+    requires next == line_tail(data, pos, end - pos) && next >= 0
+    requires header_code(data, pos, next) == -4
+    ensures field_tail(data, end, pos, left, n, has_length, chunked, has_type)
+        == field_tail(data, end, next + 2, left - 1, n, has_length, chunked, has_type)
+{}
